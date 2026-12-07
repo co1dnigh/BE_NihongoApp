@@ -25,6 +25,7 @@ import java.util.stream.IntStream;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import com.example.nihongo_app.cache.CachedContentReader;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -34,12 +35,14 @@ public class AdminContentServiceImpl implements AdminContentService {
 
     private final TopicRepository topicRepository;
     private final LessonRepository lessonRepository;
+    private final CachedContentReader contentReader;
     private final LessonQuestionRepository questionRepository;
     private final LessonQuestionOptionRepository optionRepository;
 
     @Override
     @Transactional
     public TopicResponse createTopic(CreateTopicRequest request) {
+        contentReader.evictContent(); // xoa sau commit
         Topic topic = topicRepository.save(Topic.builder()
                 .title(request.getTitle().trim())
                 .description(request.getDescription())
@@ -51,6 +54,7 @@ public class AdminContentServiceImpl implements AdminContentService {
     @Override
     @Transactional
     public TopicResponse updateTopic(Long id, CreateTopicRequest request) {
+        contentReader.evictContent(); // xoa sau commit
         Topic topic = topicRepository.findByIdAndDeletedAtIsNull(id)
                 .orElseThrow(() -> notFound("Topic not found: " + id));
         topic.setTitle(request.getTitle().trim());
@@ -62,6 +66,7 @@ public class AdminContentServiceImpl implements AdminContentService {
     @Override
     @Transactional
     public void deleteTopic(Long id) {
+        contentReader.evictContent(); // xoa sau commit
         Topic topic = topicRepository.findByIdAndDeletedAtIsNull(id)
                 .orElseThrow(() -> notFound("Topic not found: " + id));
         topic.setDeletedAt(LocalDateTime.now());
@@ -71,6 +76,7 @@ public class AdminContentServiceImpl implements AdminContentService {
     @Override
     @Transactional
     public LessonResponse createLesson(CreateLessonRequest request) {
+        contentReader.evictContent(); // xoa sau commit
         if (!topicRepository.existsById(request.getTopicId())) {
             throw notFound("Topic not found: " + request.getTopicId());
         }
@@ -99,6 +105,7 @@ public class AdminContentServiceImpl implements AdminContentService {
     @Override
     @Transactional
     public LessonResponse updateLesson(Long id, CreateLessonRequest request) {
+        contentReader.evictContent(); // xoa sau commit
         Lesson lesson = lessonRepository.findById(id)
                 .orElseThrow(() -> notFound("Lesson not found: " + id));
         if (!topicRepository.existsById(request.getTopicId())) {
@@ -121,6 +128,7 @@ public class AdminContentServiceImpl implements AdminContentService {
     @Override
     @Transactional
     public void deleteLesson(Long id) {
+        contentReader.evictContent(); // xoa sau commit
         if (!lessonRepository.existsById(id)) {
             throw notFound("Lesson not found: " + id);
         }
@@ -130,6 +138,7 @@ public class AdminContentServiceImpl implements AdminContentService {
     @Override
     @Transactional
     public QuestionResponse createQuestion(CreateQuestionRequest request) {
+        contentReader.evictContent(); // xoa sau commit
         if (!lessonRepository.existsById(request.getLessonId())) {
             throw notFound("Lesson not found: " + request.getLessonId());
         }
@@ -154,6 +163,7 @@ public class AdminContentServiceImpl implements AdminContentService {
     @Override
     @Transactional
     public QuestionResponse updateQuestion(Long id, CreateQuestionRequest request) {
+        contentReader.evictContent(); // xoa sau commit
         LessonQuestion question = questionRepository.findById(id)
                 .orElseThrow(() -> notFound("Question not found: " + id));
         if (!lessonRepository.existsById(request.getLessonId())) {
@@ -180,6 +190,7 @@ public class AdminContentServiceImpl implements AdminContentService {
     @Override
     @Transactional
     public void deleteQuestion(Long id) {
+        contentReader.evictContent(); // xoa sau commit
         if (!questionRepository.existsById(id)) {
             throw notFound("Question not found: " + id);
         }

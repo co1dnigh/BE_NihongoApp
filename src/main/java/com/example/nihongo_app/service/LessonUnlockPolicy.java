@@ -1,11 +1,11 @@
 package com.example.nihongo_app.service;
 
 import com.example.nihongo_app.dto.response.RoadmapLessonResponse.Status;
-import com.example.nihongo_app.entity.Lesson;
+import com.example.nihongo_app.cache.CachedContentReader;
+import com.example.nihongo_app.cache.LessonSnap;
 import com.example.nihongo_app.entity.Lesson.LessonType;
 import com.example.nihongo_app.entity.UserLessonProgress;
 import com.example.nihongo_app.entity.UserLessonProgress.ProgressStatus;
-import com.example.nihongo_app.repository.LessonRepository;
 import com.example.nihongo_app.repository.UserLessonProgressRepository;
 import java.util.HashMap;
 import java.util.List;
@@ -16,7 +16,7 @@ import org.springframework.stereotype.Component;
 
 /**
  * Helper dùng chung để tính trạng thái hiển thị (LOCKED / UNLOCKED / COMPLETED) của một
- * {@link Lesson} trong lộ trình học của một user.
+ * {@link LessonSnap} trong lộ trình học của một user.
  *
  * <p>Mục đích: cả {@code RoadmapService} (vẽ bản đồ) và {@code LessonAttemptService}
  * (API /start, /submit, /cancel) đều phải ra cùng một quyết định cho một bài học.
@@ -43,7 +43,7 @@ import org.springframework.stereotype.Component;
 @RequiredArgsConstructor
 public class LessonUnlockPolicy {
 
-    private final LessonRepository lessonRepository;
+    private final CachedContentReader contentReader;
     private final UserLessonProgressRepository progressRepository;
 
     /**
@@ -62,8 +62,8 @@ public class LessonUnlockPolicy {
      * @param isFirstTopic {@code true} nếu bài nằm trong topic có orderIndex nhỏ nhất
      *                    toàn hệ thống (service gọi cần xác định flag này).
      */
-    public Status evaluate(Lesson lesson, Long userId, boolean isFirstTopic) {
-        List<Lesson> siblings = lessonRepository.findAllByTopicIdOrdered(lesson.getTopicId());
+    public Status evaluate(LessonSnap lesson, Long userId, boolean isFirstTopic) {
+        List<LessonSnap> siblings = contentReader.lessonsOfTopic(lesson.topicId());
 
         List<UserLessonProgress> userProgresses = progressRepository.findAllByUserId(userId);
         Map<Long, UserLessonProgress> progressByLesson = new HashMap<>(userProgresses.size() * 2);
@@ -74,16 +74,16 @@ public class LessonUnlockPolicy {
         boolean previousNormalCompleted = isFirstTopic && isFirstLessonOfTopic(siblings);
         Status result = Status.LOCKED;
 
-        for (Lesson sibling : siblings) {
-            UserLessonProgress progress = progressByLesson.get(sibling.getId());
+        for (LessonSnap sibling : siblings) {
+            UserLessonProgress progress = progressByLesson.get(sibling.id());
             Status status = computeOne(sibling, isFirstTopic, previousNormalCompleted, progress);
 
-            if (Objects.equals(sibling.getId(), lesson.getId())) {
+            if (Objects.equals(sibling.id(), lesson.id())) {
                 result = status;
                 break;
             }
 
-            if (sibling.getLessonType() == LessonType.NORMAL) {
+            if (sibling.lessonType() == LessonType.NORMAL) {
                 previousNormalCompleted = isCompleted(progress);
             }
         }
@@ -95,14 +95,14 @@ public class LessonUnlockPolicy {
      * đã có sẵn. Dùng cho {@code RoadmapServiceImpl} để khỏi truy vấn lại database
      * (giữ nguyên hiệu năng vẽ bản đồ).
      */
-    public Status computeOne(Lesson lesson,
+    public Status computeOne(LessonSnap lesson,
                              boolean isFirstTopic,
                              boolean previousNormalCompleted,
                              UserLessonProgress progress) {
         if (isCompleted(progress)) {
             return Status.COMPLETED;
         }
-        if (lesson.getLessonType() == LessonType.JUMP_TEST) {
+        if (lesson.lessonType() == LessonType.JUMP_TEST) {
             return Status.UNLOCKED;
         }
         return previousNormalCompleted ? Status.UNLOCKED : Status.LOCKED;
@@ -112,11 +112,11 @@ public class LessonUnlockPolicy {
      * Tiện ích: tính số sao hiển thị cho 1 lesson.
      * TIMED_REVIEW → lấy từ progress. Các loại khác → 0.
      */
-    public int computeStars(Lesson lesson, UserLessonProgress progress) {
+    public int computeStars(LessonSnap lesson, UserLessonProgress progress) {
         if (progress == null) {
             return 0;
         }
-        if (lesson.getLessonType() != LessonType.TIMED_REVIEW) {
+        if (lesson.lessonType() != LessonType.TIMED_REVIEW) {
             return 0;
         }
         return Objects.requireNonNullElse(progress.getStarsEarned(), 0);
@@ -130,11 +130,11 @@ public class LessonUnlockPolicy {
      * Trong topic hiện tại, bài đầu tiên (theo orderIndex) có phải là bài NORMAL không?
      * Nếu đúng → bài đầu của topic đầu hệ thống được UNLOCKED mặc định.
      */
-    private boolean isFirstLessonOfTopic(List<Lesson> sortedSiblings) {
+    private boolean isFirstLessonOfTopic(List<LessonSnap> sortedSiblings) {
         if (sortedSiblings.isEmpty()) {
             return false;
         }
-        Lesson first = sortedSiblings.get(0);
-        return first.getLessonType() == LessonType.NORMAL;
+        LessonSnap first = sortedSiblings.get(0);
+        return first.lessonType() == LessonType.NORMAL;
     }
 }

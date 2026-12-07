@@ -12,6 +12,12 @@ public interface LessonQuestionOptionRepository extends JpaRepository<LessonQues
      */
     List<LessonQuestionOption> findAllByQuestionIdOrderByOrderIndexAscIdAsc(Long questionId);
 
+    /**
+     * Lấy đáp án của nhiều câu hỏi trong 1 query (tránh N+1), cùng thứ tự với
+     * {@link #findAllByQuestionIdOrderByOrderIndexAscIdAsc(Long)}.
+     */
+    List<LessonQuestionOption> findAllByQuestionIdInOrderByOrderIndexAscIdAsc(java.util.Collection<Long> questionIds);
+
     List<LessonQuestionOption> findAllByQuestionIdOrderByOrderIndexAsc(Long questionId);
 
     void deleteAllByQuestionId(Long questionId);

@@ -3,10 +3,10 @@ package com.example.nihongo_app.service.impl;
 import com.example.nihongo_app.dto.response.RoadmapLessonResponse;
 import com.example.nihongo_app.dto.response.RoadmapLessonResponse.Status;
 import com.example.nihongo_app.dto.response.RoadmapTopicResponse;
-import com.example.nihongo_app.entity.Lesson;
-import com.example.nihongo_app.entity.Topic;
+import com.example.nihongo_app.cache.CachedContentReader;
+import com.example.nihongo_app.cache.LessonSnap;
+import com.example.nihongo_app.cache.TopicSnap;
 import com.example.nihongo_app.entity.UserLessonProgress;
-import com.example.nihongo_app.repository.TopicRepository;
 import com.example.nihongo_app.repository.UserLessonProgressRepository;
 import com.example.nihongo_app.service.LessonUnlockPolicy;
 import com.example.nihongo_app.service.RoadmapService;
@@ -36,14 +36,14 @@ import org.springframework.transaction.annotation.Transactional;
 @RequiredArgsConstructor
 public class RoadmapServiceImpl implements RoadmapService {
 
-    private final TopicRepository topicRepository;
+    private final CachedContentReader contentReader;
     private final UserLessonProgressRepository progressRepository;
     private final LessonUnlockPolicy unlockPolicy;
 
     @Override
     @Transactional(readOnly = true)
     public List<RoadmapTopicResponse> getRoadmap(Long userId) {
-        List<Topic> topics = topicRepository.findAllActiveWithLessons();
+        List<TopicSnap> topics = contentReader.activeStructure().topics();
 
         // 1 query duy nhất lấy toàn bộ lịch sử của user → Map<lessonId, progress> (O(1)).
         List<UserLessonProgress> progresses = progressRepository.findAllByUserId(userId);
@@ -54,7 +54,7 @@ public class RoadmapServiceImpl implements RoadmapService {
 
         // Topic đầu tiên (orderIndex nhỏ nhất) là mốc mở khoá mặc định.
         Integer firstTopicOrderIndex = topics.stream()
-                .map(Topic::getOrderIndex)
+                .map(TopicSnap::orderIndex)
                 .filter(Objects::nonNull)
                 .min(Comparator.naturalOrder())
                 .orElse(null);
@@ -62,47 +62,45 @@ public class RoadmapServiceImpl implements RoadmapService {
         return topics.stream()
                 .map(topic -> {
                     boolean isFirstTopic = firstTopicOrderIndex != null
-                            && Objects.equals(firstTopicOrderIndex, topic.getOrderIndex());
+                            && Objects.equals(firstTopicOrderIndex, topic.orderIndex());
                     return toTopicResponse(topic, isFirstTopic, progressByLesson);
                 })
                 .toList();
     }
 
-    private RoadmapTopicResponse toTopicResponse(Topic topic,
+    private RoadmapTopicResponse toTopicResponse(TopicSnap topic,
                                                  boolean isFirstTopic,
                                                  Map<Long, UserLessonProgress> progressByLesson) {
-        List<Lesson> sortedLessons = topic.getLessons().stream()
-                .sorted(Comparator.comparing(Lesson::getOrderIndex,
-                        Comparator.nullsLast(Comparator.naturalOrder())))
-                .toList();
+        // Snapshot da sap xep san (lesson orderIndex null cuoi).
+        List<LessonSnap> sortedLessons = topic.lessons();
 
         List<RoadmapLessonResponse> lessonResponses = new java.util.ArrayList<>(sortedLessons.size());
         // Bài NORMAL đầu tiên của Topic đầu tiên luôn UNLOCKED (mặc định).
         boolean previousNormalCompleted = isFirstTopic && !sortedLessons.isEmpty()
-                && sortedLessons.get(0).getLessonType() == com.example.nihongo_app.entity.Lesson.LessonType.NORMAL;
+                && sortedLessons.get(0).lessonType() == com.example.nihongo_app.entity.Lesson.LessonType.NORMAL;
 
-        for (Lesson lesson : sortedLessons) {
-            UserLessonProgress progress = progressByLesson.get(lesson.getId());
+        for (LessonSnap lesson : sortedLessons) {
+            UserLessonProgress progress = progressByLesson.get(lesson.id());
             Status status = unlockPolicy.computeOne(lesson, isFirstTopic, previousNormalCompleted, progress);
             Integer starsEarned = unlockPolicy.computeStars(lesson, progress);
 
             lessonResponses.add(RoadmapLessonResponse.builder()
-                    .lessonId(lesson.getId())
-                    .title(lesson.getTitle())
-                    .lessonType(lesson.getLessonType())
-                    .orderIndex(lesson.getOrderIndex())
+                    .lessonId(lesson.id())
+                    .title(lesson.title())
+                    .lessonType(lesson.lessonType())
+                    .orderIndex(lesson.orderIndex())
                     .status(status)
                     .starsEarned(starsEarned)
                     .build());
 
-            if (lesson.getLessonType() == com.example.nihongo_app.entity.Lesson.LessonType.NORMAL) {
+            if (lesson.lessonType() == com.example.nihongo_app.entity.Lesson.LessonType.NORMAL) {
                 previousNormalCompleted = isCompleted(progress);
             }
         }
 
         return RoadmapTopicResponse.builder()
-                .topicId(topic.getId())
-                .topicTitle(topic.getTitle())
+                .topicId(topic.id())
+                .topicTitle(topic.title())
                 .lessons(lessonResponses)
                 .build();
     }

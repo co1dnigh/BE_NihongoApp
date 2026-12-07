@@ -11,7 +11,11 @@ import com.example.nihongo_app.entity.Lesson;
 import com.example.nihongo_app.entity.Lesson.LessonType;
 import com.example.nihongo_app.entity.LessonQuestion;
 import com.example.nihongo_app.entity.LessonQuestionOption;
-import com.example.nihongo_app.entity.Topic;
+import com.example.nihongo_app.cache.CachedContentReader;
+import com.example.nihongo_app.cache.LessonSnap;
+import com.example.nihongo_app.cache.OptionSnap;
+import com.example.nihongo_app.cache.QuestionSnap;
+import com.example.nihongo_app.cache.TopicSnap;
 import com.example.nihongo_app.entity.User;
 import com.example.nihongo_app.entity.UserExpLog;
 import com.example.nihongo_app.entity.UserLessonProgress;
@@ -39,21 +43,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.JsonNode;
 
-/**
- * Implementation của {@link LessonAttemptService}.
- *
- * <h3>Nguyên tắc giao dịch</h3>
- * Mỗi API public đều gắn {@code @Transactional} để đảm bảo:
- * <ul>
- *   <li>Cùng lúc trừ năng lượng, upsert progress, ghi log EXP.</li>
- *   <li>Một lệnh lỗi → rollback toàn bộ (không có user "được điểm mà không có log").</li>
- * </ul>
- *
- * <h3>Thuật toán sao (TIMED_REVIEW)</h3>
- * Số sao dựa trên {@code configJson.starThresholds}: một mảng 2 ngưỡng (giây).
- * Nếu thời gian làm bài &le; ngưỡng[0] → 3 sao; &le; ngưỡng[1] → 2 sao; còn lại → 1 sao.
- * Nếu không có config → fallback về công thức đơn giản dựa trên tỉ lệ đúng.
- */
 @Slf4j
 @Service
 @RequiredArgsConstructor
@@ -65,7 +54,7 @@ public class LessonAttemptServiceImpl implements LessonAttemptService {
     private final UserLessonProgressRepository progressRepository;
     private final UserRepository userRepository;
     private final UserExpLogRepository expLogRepository;
-    private final TopicRepository topicRepository;
+    private final CachedContentReader contentReader;
     private final LessonUnlockPolicy unlockPolicy;
 
     // ============================ START ============================
@@ -78,7 +67,7 @@ public class LessonAttemptServiceImpl implements LessonAttemptService {
                         "Khong tim thay bai hoc voi id=" + lessonId));
 
         // 1. Kiem tra unlock qua policy (cung thuat toan voi roadmap).
-        Status status = unlockPolicy.evaluate(lesson, userId, isFirstTopicOfSystem(lesson));
+        Status status = unlockPolicy.evaluate(LessonSnap.from(lesson), userId, isFirstTopicOfSystem(lesson));
         if (status == Status.LOCKED) {
             throw new LessonLockedException(
                     "Bai hoc nay chua duoc mo khoa. Hay hoan thanh bai truoc do truoc.");
@@ -104,39 +93,37 @@ public class LessonAttemptServiceImpl implements LessonAttemptService {
         }
 
         // 4. Upsert progress thanh IN_PROGRESS (replay cung reset de bai duoc tinh la dang hoc).
-        upsertProgress(userId, lesson, ProgressStatus.IN_PROGRESS, null);
+        upsertProgress(userId, lesson.getId(), ProgressStatus.IN_PROGRESS, null);
 
         // 5. Lay bo de thi -> shuffle -> cat lay N cau theo config (questionsPerSession).
-        List<LessonQuestion> allQuestions = questionRepository.findAllByLessonIdOrderByIdAsc(lessonId);
+        List<QuestionSnap> allQuestions = contentReader.questionsWithOptions(lessonId);
         int sliceSize = resolveQuestionsPerSession(lesson);
-        List<LessonQuestion> shuffled = shuffle(allQuestions);
-        List<LessonQuestion> picked = shuffled.size() <= sliceSize
+        List<QuestionSnap> shuffled = shuffle(allQuestions);
+        List<QuestionSnap> picked = shuffled.size() <= sliceSize
                 ? shuffled
                 : shuffled.subList(0, sliceSize);
 
         List<StartLessonQuestion> questionResponses = new ArrayList<>(picked.size());
-        for (LessonQuestion q : picked) {
-            List<LessonQuestionOption> options = optionRepository
-                    .findAllByQuestionIdOrderByOrderIndexAscIdAsc(q.getId());
-            List<LessonQuestionOption> shuffledOptions = shuffle(options);
+        for (QuestionSnap q : picked) {
+            List<OptionSnap> shuffledOptions = shuffle(q.options());
             List<StartLessonOption> optionResponses = shuffledOptions.stream()
                     .map(o -> StartLessonOption.builder()
-                            .optionId(o.getId())
-                            .content(o.getOptionText())
-                            .imageUrl(o.getImageUrl())
-                            .audioUrl(o.getAudioUrl())
-                            .metadataJson(o.getMetadataJson())
-                            .isCorrect(o.getCorrect())
-                            .order(o.getOrderIndex())
+                            .optionId(o.id())
+                            .content(o.text())
+                            .imageUrl(o.imageUrl())
+                            .audioUrl(o.audioUrl())
+                            .metadataJson(o.metadataJson())
+                            .isCorrect(o.correct())
+                            .order(o.orderIndex())
                             .build())
                     .toList();
             questionResponses.add(StartLessonQuestion.builder()
-                    .questionId(q.getId())
-                    .questionType(q.getQuestionType())
-                    .content(q.getQuestionText())
-                    .audioUrl(q.getAudioUrl())
-                    .imageUrl(q.getImageUrl())
-                    .metadataJson(q.getMetadataJson())
+                    .questionId(q.id())
+                    .questionType(q.questionType())
+                    .content(q.text())
+                    .audioUrl(q.audioUrl())
+                    .imageUrl(q.imageUrl())
+                    .metadataJson(q.metadataJson())
                     .options(optionResponses)
                     .build());
         }
@@ -214,7 +201,7 @@ public class LessonAttemptServiceImpl implements LessonAttemptService {
                         ? 0 : priorProgressOpt.get().getStarsEarned();
                 starsToPersist = Math.max(previousStars, starsEarned);
             }
-            upsertProgress(userId, lesson, ProgressStatus.COMPLETED, starsToPersist);
+            upsertProgress(userId, lesson.getId(), ProgressStatus.COMPLETED, starsToPersist);
 
             // JUMP_TEST pass -> danh dau tat ca NORMAL/TIMED_REVIEW trong topic la COMPLETED.
             if (lesson.getLessonType() == LessonType.JUMP_TEST) {
@@ -225,7 +212,7 @@ public class LessonAttemptServiceImpl implements LessonAttemptService {
             }
         } else {
             // JUMP_TEST fail: progress giu IN_PROGRESS hoac reset ve LOCKED (de user lam lai binh thuong).
-            upsertProgress(userId, lesson, ProgressStatus.IN_PROGRESS, 0);
+            upsertProgress(userId, lesson.getId(), ProgressStatus.IN_PROGRESS, 0);
         }
 
         // Cong EXP + luu log. Replay cung ghi log (vi user van duoc thuong, it hon).
@@ -293,12 +280,12 @@ public class LessonAttemptServiceImpl implements LessonAttemptService {
     /**
      * Upsert progress: neu chua co row -> insert, neu co -> update status/stars.
      */
-    private void upsertProgress(Long userId, Lesson lesson, ProgressStatus status, Integer stars) {
+    private void upsertProgress(Long userId, Long lessonId, ProgressStatus status, Integer stars) {
         UserLessonProgress progress = progressRepository
-                .findByUserIdAndLessonId(userId, lesson.getId())
+                .findByUserIdAndLessonId(userId, lessonId)
                 .orElseGet(() -> UserLessonProgress.builder()
                         .userId(userId)
-                        .lessonId(lesson.getId())
+                        .lessonId(lessonId)
                         .starsEarned(0)
                         .build());
 
@@ -316,9 +303,9 @@ public class LessonAttemptServiceImpl implements LessonAttemptService {
      * Tra ve true neu lesson thuoc topic co orderIndex nho nhat toan he thong.
      */
     private boolean isFirstTopicOfSystem(Lesson lesson) {
-        List<Topic> topics = topicRepository.findAllActiveWithLessons();
+        List<TopicSnap> topics = contentReader.activeStructure().topics();
         Integer minOrder = topics.stream()
-                .map(Topic::getOrderIndex)
+                .map(TopicSnap::orderIndex)
                 .filter(Objects::nonNull)
                 .min(Comparator.naturalOrder())
                 .orElse(null);
@@ -326,8 +313,8 @@ public class LessonAttemptServiceImpl implements LessonAttemptService {
             return false;
         }
         return topics.stream()
-                .filter(t -> Objects.equals(t.getOrderIndex(), minOrder))
-                .anyMatch(t -> Objects.equals(t.getId(), lesson.getTopicId()));
+                .filter(t -> Objects.equals(t.orderIndex(), minOrder))
+                .anyMatch(t -> Objects.equals(t.id(), lesson.getTopicId()));
     }
 
     /**
@@ -431,10 +418,10 @@ public class LessonAttemptServiceImpl implements LessonAttemptService {
      * JUMP_TEST pass -> danh dau tat ca bai NORMAL/TIMED_REVIEW trong topic la COMPLETED.
      */
     private void markAllInTopicCompleted(Long userId, Long topicId) {
-        List<Lesson> siblings = lessonRepository.findAllByTopicIdOrdered(topicId);
-        for (Lesson sibling : siblings) {
-            if (sibling.getLessonType() == LessonType.JUMP_TEST) continue;
-            upsertProgress(userId, sibling, ProgressStatus.COMPLETED, null);
+        List<LessonSnap> siblings = contentReader.lessonsOfTopic(topicId);
+        for (LessonSnap sibling : siblings) {
+            if (sibling.lessonType() == LessonType.JUMP_TEST) continue;
+            upsertProgress(userId, sibling.id(), ProgressStatus.COMPLETED, null);
         }
     }
 
@@ -442,15 +429,15 @@ public class LessonAttemptServiceImpl implements LessonAttemptService {
      * Kiem tra toan bo bai (tru JUMP_TEST) trong topic da COMPLETED chua.
      */
     private boolean isAllLessonsInTopicCompleted(Long userId, Long topicId) {
-        List<Lesson> siblings = lessonRepository.findAllByTopicIdOrdered(topicId);
+        List<LessonSnap> siblings = contentReader.lessonsOfTopic(topicId);
         List<UserLessonProgress> userProgresses = progressRepository.findAllByUserId(userId);
         java.util.Map<Long, UserLessonProgress> progressByLesson = new java.util.HashMap<>();
         for (UserLessonProgress p : userProgresses) {
             progressByLesson.put(p.getLessonId(), p);
         }
-        for (Lesson sibling : siblings) {
-            if (sibling.getLessonType() == LessonType.JUMP_TEST) continue;
-            UserLessonProgress progress = progressByLesson.get(sibling.getId());
+        for (LessonSnap sibling : siblings) {
+            if (sibling.lessonType() == LessonType.JUMP_TEST) continue;
+            UserLessonProgress progress = progressByLesson.get(sibling.id());
             if (progress == null || progress.getStatus() != ProgressStatus.COMPLETED) {
                 return false;
             }
