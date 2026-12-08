@@ -14,13 +14,15 @@ import org.springframework.data.redis.serializer.StringRedisSerializer;
 
 /**
  * Chi dung RedisCacheManager (khong @EnableCaching: khong dung annotation).
- * Key vat ly: {@code nihongo:v1:<cacheName>::<key logic>}. Moi cache co serializer JSON
+ * Key vat ly: {@code nihongo:v1:<cacheName>::ver=<phien ban>:<key logic>}. Moi cache co serializer JSON
  * theo kieu cu the nen khong can default typing.
  */
 @Configuration
 public class CacheConfig {
 
     static final String KEY_PREFIX = "nihongo:v1:";
+    /** Bo dem phien ban noi dung: tang len = vo hieu hoa toan bo cache content:*. */
+    static final String CONTENT_VERSION_KEY = KEY_PREFIX + "content:version";
 
     @Bean
     public CacheManager cacheManager(RedisConnectionFactory factory) {

@@ -17,6 +17,11 @@ class CacheKeysTest {
     }
 
     @Test
+    void versionedKeyEmbedsVersion() {
+        assertEquals("ver=5:topicId=7", CacheKeys.versioned(5L, CacheKeys.topicLessons(7L)));
+    }
+
+    @Test
     void nullIdRejected() {
         assertThrows(NullPointerException.class, () -> CacheKeys.topicLessons(null));
     }

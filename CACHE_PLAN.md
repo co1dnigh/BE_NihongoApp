@@ -46,21 +46,22 @@ Luồng: service/policy → `CachedContentReader` → (`CacheKeys` + Redis) → 
 
 ### Key và TTL
 
-Key vật lý: `nihongo:v1:<cacheName>::<key logic>`. Đổi cấu trúc record được cache thì tăng `v1` lên `v2`.
+Key vật lý: `nihongo:v1:<cacheName>::ver=<phiên bản>:<key logic>`; phiên bản nội dung nằm ở key `nihongo:v1:content:version`. Đổi cấu trúc record được cache thì tăng `v1` lên `v2`.
 
 | ID | Cache name | Key | Ví dụ | TTL |
 |----|-----------|-----|-------|-----|
-| C1 | `content:structure` | `all` | `nihongo:v1:content:structure::all` | 1 giờ |
-| C2 | `content:topic-lessons` | `topicId=<id>` | `nihongo:v1:content:topic-lessons::topicId=7` | 1 giờ |
-| C3 | `content:lesson-questions` | `lessonId=<id>` | `nihongo:v1:content:lesson-questions::lessonId=42` | 1 giờ |
+| C1 | `content:structure` | `all` | `nihongo:v1:content:structure::ver=<n>:all` | 1 giờ |
+| C2 | `content:topic-lessons` | `topicId=<id>` | `nihongo:v1:content:topic-lessons::ver=<n>:topicId=7` | 1 giờ |
+| C3 | `content:lesson-questions` | `lessonId=<id>` | `nihongo:v1:content:lesson-questions::ver=<n>:lessonId=42` | 1 giờ |
 
 Key không chứa dữ liệu cá nhân và không phụ thuộc user.
 
 ### Xóa cache (evict)
 
-- Mọi hàm ghi của `AdminContentServiceImpl` (create/update/delete Topic, Lesson, Question) gọi `contentReader.evictContent()`: xóa **cả 3 cache `content:*`**, nên không cần suy luận topic/lesson cũ hay mới khi đổi `topicId`/`lessonId`.
-- Evict chạy **sau commit** (`TransactionSynchronization.afterCommit`).
-- Xóa bằng `SCAN` theo mẫu `nihongo:v1:<cacheName>::*` rồi xóa đồng bộ (không dùng `KEYS`; `RedisCache.clear()` không xóa xong khi trả về).
+- Mọi hàm ghi của `AdminContentServiceImpl` (create/update/delete Topic, Lesson, Question) gọi `contentReader.evictContent()`: **tăng phiên bản nội dung** (`INCR`), nên toàn bộ entry `content:*` cũ không còn được đọc. Không cần `SCAN`/xóa key; entry cũ tự hết hạn theo TTL.
+- Tăng phiên bản chạy **sau commit** (`TransactionSynchronization.afterCommit`); rollback thì không tăng.
+- Reader đọc phiên bản **trước** khi đọc DB và ghi kết quả vào key của đúng phiên bản đó. Reader đã đọc DB cũ trước commit chỉ ghi vào key phiên bản cũ, nên không thể làm "sống lại" dữ liệu cũ.
+- Phiên bản chưa có (Redis restart, bị LRU xóa) được khởi tạo bằng thời gian hiện tại, luôn lớn hơn mọi phiên bản trước.
 
 ### Lỗi Redis
 
@@ -100,8 +101,10 @@ Cách đo: số query = chênh lệch `Com_select + Com_insert + Com_update + Co
 
 ## 6. Giới hạn đã biết
 
-- Evict sau commit chỉ đảm bảo nhất quán dần: reader đọc DB cũ trước commit rồi ghi vào cache sau evict thì dữ liệu cũ có thể tồn tại đến hết TTL (1 giờ).
-- Chưa có chống nhiều request cùng miss (cache stampede), chưa có metrics riêng từng cache (chỉ log `warn` khi fallback).
-- `findAllByTopicIdOrdered` không lọc topic đã xóa mềm nên `/start` vẫn chạy với lesson của topic đã xóa (hành vi có sẵn, chưa sửa).
-- App không khởi động được với `ddl-auto: validate` do cột `users.last_energy_reset_date` (lỗi có sẵn, không liên quan cache).
+- Nếu không tăng được phiên bản (Redis lỗi lúc evict) thì dữ liệu cũ tồn tại đến hết TTL (1 giờ); chỉ log `error`.
+- Mỗi lần đọc cache tốn thêm 1 lệnh `GET` phiên bản.
+- Chống stampede chỉ trong 1 JVM (khóa theo nhóm key); nhiều instance vẫn có thể cùng đọc DB một lần mỗi instance khi miss.
+- Metrics: `nihongo.cache.requests{cache, result=hit|miss|error}` xem ở `/actuator/metrics/nihongo.cache.requests` (chỉ ADMIN; `management.endpoints.web.exposure.include: health,metrics`).
+- `findAllByTopicIdOrdered` đã lọc topic xóa mềm: `/start` vào lesson của topic đã xóa trả LOCKED.
+- DB dev hiện đang ở schema của branch khác (Flyway đã áp V17–V25: streak, `energy_to_datetime`, shop...), nên app của branch này không khởi động với DB đó (`ddl-auto: validate` báo `last_energy_reset_date` là datetime). Không phải lỗi code của branch này: cần DB riêng hoặc tạo lại DB cho branch.
 - Dữ liệu thử tiền tố `PERF` còn trong DB dev; xóa bằng `d:/tmp/unseed.sql`.

@@ -11,6 +11,11 @@ public final class CacheKeys {
     private CacheKeys() {
     }
 
+    /** Gan phien ban noi dung vao key; tang phien ban (evict) lam moi key cu khong con duoc doc. */
+    public static String versioned(long version, String key) {
+        return "ver=" + version + ":" + Objects.requireNonNull(key, "key");
+    }
+
     public static String structure() {
         return "all";
     }

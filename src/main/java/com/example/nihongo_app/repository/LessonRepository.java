@@ -20,6 +20,7 @@ public interface LessonRepository extends JpaRepository<Lesson, Long> {
             SELECT l
             FROM Lesson l
             WHERE l.topicId = :topicId
+              AND EXISTS (SELECT 1 FROM Topic t WHERE t.id = l.topicId AND t.deletedAt IS NULL)
             ORDER BY
                 CASE WHEN l.orderIndex IS NULL THEN 1 ELSE 0 END ASC,
                 l.orderIndex ASC,

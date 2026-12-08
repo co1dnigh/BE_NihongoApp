@@ -36,7 +36,8 @@ class AdminContentCacheEvictIT {
     private Long topicId;
 
     private String topicLessonsKey() {
-        return "nihongo:v1:content:topic-lessons::" + CacheKeys.topicLessons(topicId);
+        long version = Long.parseLong(redis.opsForValue().get(CacheConfig.CONTENT_VERSION_KEY));
+        return "nihongo:v1:content:topic-lessons::" + CacheKeys.versioned(version, CacheKeys.topicLessons(topicId));
     }
 
     @BeforeEach
@@ -53,6 +54,7 @@ class AdminContentCacheEvictIT {
     /** Nap cache roi cho key xuat hien (lenh put dau tien co the cham hon timeout 200ms luc JVM con lanh). */
     private void warmCache() throws InterruptedException {
         reader.lessonsOfTopic(topicId);
+        redis.opsForValue().get(CacheConfig.CONTENT_VERSION_KEY); // phien ban da duoc khoi tao boi lan doc tren
         for (int i = 0; i < 40 && !Boolean.TRUE.equals(redis.hasKey(topicLessonsKey())); i++) {
             Thread.sleep(50);
         }
