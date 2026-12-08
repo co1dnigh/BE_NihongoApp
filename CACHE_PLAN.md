@@ -1,6 +1,6 @@
 # Kế hoạch tầng Cache — BE_NihongoApp
 
-> Trạng thái (2026-12-07): **đã triển khai** C1, C2, C3 bằng Redis và gộp N+1 của `/start`.
+> Trạng thái (2026-12-08): **đã triển khai** C1, C2, C3 bằng Redis, gộp N+1 của `/start`, chống stampede (1 JVM) và metrics hit/miss/error.
 
 ---
 
@@ -39,7 +39,7 @@ Package `com.example.nihongo_app.cache`:
 | `CacheNames` | Tên cache và TTL |
 | `CacheKeys` | Mọi key logic (chỉ nhận `Long`); không chứa prefix |
 | `CacheConfig` | `RedisCacheManager`, prefix vật lý `nihongo:v1:`, mỗi cache một `JacksonJsonRedisSerializer` theo kiểu cụ thể |
-| `CachedContentReader` | Đọc cache; miss thì đọc DB rồi lưu. Có `evictContent()` |
+| `CachedContentReader` | Đọc cache; miss thì đọc DB rồi lưu (khóa theo nhóm key chống stampede, đếm metrics). Có `evictContent()` |
 | `LessonSnap`, `TopicSnap`, `StructureSnapshot`, `LessonList`, `QuestionSnap`, `OptionSnap`, `QuestionSet` | Giá trị được cache |
 
 Luồng: service/policy → `CachedContentReader` → (`CacheKeys` + Redis) → repository khi miss. Service nghiệp vụ không biết key hay Redis.
@@ -65,22 +65,22 @@ Key không chứa dữ liệu cá nhân và không phụ thuộc user.
 
 ### Lỗi Redis
 
-`CachedContentReader` bắt lỗi của Redis khi get/put/evict, ghi log và đọc thẳng DB. Lỗi deserialize coi là miss. Lỗi DB hoặc mapping không bị nuốt.
+`CachedContentReader` bắt lỗi của Redis khi đọc phiên bản, get, put và evict, ghi log (và đếm `result=error` khi đọc) rồi đọc thẳng DB. Lỗi deserialize coi là miss. Lỗi DB hoặc mapping không bị nuốt.
 
 ### Hạ tầng
 
 - `docker-compose.yml`: `redis:7.4-alpine`, cổng 6380, `maxmemory 64mb`, `allkeys-lru`.
 - `application.yml`: `spring.data.redis.host/port`, `timeout` và `connect-timeout` 200ms.
-- Dependency: `spring-boot-starter-data-redis`, `spring-boot-starter-cache`.
+- Dependency: `spring-boot-starter-data-redis`, `spring-boot-starter-cache`, `spring-boot-starter-actuator` (chỉ để đọc metrics; `/actuator/**` yêu cầu ADMIN trong `SecurityConfig`).
 
 ## 4. Kiểm thử
 
-- `CacheKeysTest`: key đúng dạng, không chứa `nihongo:`, từ chối `null`.
-- `CachedContentReaderIT` (cần Redis ở `localhost:6380`, chạy riêng bằng `-Dtest=CachedContentReaderIT`): round-trip JSON, lesson `orderIndex = null` xếp cuối, đọc lần 2 lấy từ cache, evict chỉ xóa `content:*`, dữ liệu hỏng coi là miss.
-- `AdminContentCacheEvictIT` (cần Redis): gọi `AdminContentService.createLesson` thật, cache bị xóa sau commit; rollback thì **không** xóa; `evictContent()` trong transaction chỉ xóa sau commit. Đã kiểm tra bằng cách bỏ lệnh evict: test fail.
+- `CacheKeysTest`: key logic đúng dạng, không chứa `nihongo:`, `versioned` gắn phiên bản vào key, từ chối `null`.
+- `CachedContentReaderErrorsTest` (mock, không cần Docker): lỗi Redis get/put bị nuốt rồi đọc DB; lỗi DB đi thẳng ra ngoài; evict chen vào giữa lúc đang đọc DB thì entry cũ không được phục vụ; 20 request cùng miss một key chỉ đọc DB đúng 1 lần.
 - `RedisDownIT` (không cần Docker): Redis trỏ vào cổng không có ai nghe, đọc cấu trúc/lesson/câu hỏi vẫn trả dữ liệu từ DB, `evictContent()` không ném lỗi.
-- `CachedContentReaderErrorsTest` (mock): lỗi Redis get/put bị nuốt rồi đọc DB; lỗi DB đi thẳng ra ngoài.
-- Các `*IT` cần Redis chạy bằng `-Dtest=...`; test dùng vòng chờ vì timeout Redis 200ms có thể làm lệnh ghi đầu tiên đến muộn lúc JVM còn lạnh.
+- `CachedContentReaderIT` (cần Redis ở `localhost:6380`): round-trip JSON, lesson `orderIndex = null` xếp cuối, đọc lần 2 lấy từ cache cho đến khi evict, dữ liệu hỏng coi là miss, lesson của topic đã xóa mềm không trả về, tập câu hỏi rỗng được cache.
+- `AdminContentCacheEvictIT` (cần Redis): gọi `AdminContentService.createLesson` thật thì cache bị vô hiệu sau commit; rollback thì **không**; `evictContent()` trong transaction chỉ có hiệu lực sau commit. Đã kiểm tra bằng cách bỏ lệnh evict: test fail.
+- Các `*IT` cần Redis nên chạy riêng bằng `-Dtest=...` sau `docker compose up -d redis`; test dùng vòng chờ vì timeout Redis 200ms có thể làm lệnh ghi đầu tiên đến muộn lúc JVM còn lạnh.
 
 ## 5. Đo trước / sau
 
@@ -102,7 +102,8 @@ Cách đo: số query = chênh lệch `Com_select + Com_insert + Com_update + Co
 ## 6. Giới hạn đã biết
 
 - Nếu không tăng được phiên bản (Redis lỗi lúc evict) thì dữ liệu cũ tồn tại đến hết TTL (1 giờ); chỉ log `error`.
-- Mỗi lần đọc cache tốn thêm 1 lệnh `GET` phiên bản.
+- Mỗi lần đọc cache tốn thêm 1 lệnh `GET` phiên bản (chưa đo lại thời gian sau khi thêm cơ chế phiên bản).
+- Số đo ở mục 5 lấy trước khi thêm cơ chế phiên bản và metrics.
 - Chống stampede chỉ trong 1 JVM (khóa theo nhóm key); nhiều instance vẫn có thể cùng đọc DB một lần mỗi instance khi miss.
 - Metrics: `nihongo.cache.requests{cache, result=hit|miss|error}` xem ở `/actuator/metrics/nihongo.cache.requests` (chỉ ADMIN; `management.endpoints.web.exposure.include: health,metrics`).
 - `findAllByTopicIdOrdered` đã lọc topic xóa mềm: `/start` vào lesson của topic đã xóa trả LOCKED.
